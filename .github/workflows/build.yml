@@ -15,11 +15,11 @@ jobs:
     - name: Setup Android SDK
       uses: android-actions/setup-android@v3
       
-    - name: Grant execute permission for gradlew
-      run: chmod +x gradlew || true
-
     - name: Build with Gradle
-      run: gradle :app:assembleDebug || ./gradlew :app:assembleDebug
+      run: |
+        rm -f gradlew
+        rm -f gradlew.bat
+        gradle :app:assembleDebug
 
     - name: Upload APK
       uses: actions/upload-artifact@v4
