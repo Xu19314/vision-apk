@@ -11,14 +11,14 @@ jobs:
       with:
         java-version: '17'
         distribution: 'temurin'
-        
-    - name: Setup Android SDK
-      uses: android-actions/setup-android@v3
-      
-    - name: Build with Gradle
+
+    - name: Force Build
+      env:
+        ANDROID_HOME: /usr/local/lib/android/sdk
       run: |
         rm -f gradlew
         rm -f gradlew.bat
+        echo "sdk.dir=/usr/local/lib/android/sdk" > local.properties
         gradle :app:assembleDebug
 
     - name: Upload APK
