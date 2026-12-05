@@ -12,14 +12,16 @@ jobs:
         java-version: '17'
         distribution: 'temurin'
 
-    - name: Force Build
+    - name: Force Build with Gradle 8.1
       env:
         ANDROID_HOME: /usr/local/lib/android/sdk
       run: |
         rm -f gradlew
         rm -f gradlew.bat
-        echo "sdk.dir=/usr/local/lib/android/sdk" > local.properties
-        gradle :app:assembleDebug
+        echo "sdk.dir=$ANDROID_HOME" > local.properties
+        wget -q https://services.gradle.org/distributions/gradle-8.1-bin.zip
+        unzip -q gradle-8.1-bin.zip
+        ./gradle-8.1/bin/gradle :app:assembleDebug
 
     - name: Upload APK
       uses: actions/upload-artifact@v4
