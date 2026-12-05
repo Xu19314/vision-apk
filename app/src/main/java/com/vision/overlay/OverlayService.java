@@ -31,7 +31,7 @@ public class OverlayService extends Service {
     private VirtualDisplay vd;
     private ImageReader ir;
     private int w, h, dpi;
-    private List<Point> enemies = new ArrayList<>();
+    private List<Rect> enemies = new ArrayList<>();
     private Paint boxPaint, linePaint;
     private int ox, oy;
 
@@ -42,8 +42,8 @@ public class OverlayService extends Service {
             NotificationChannel ch = new NotificationChannel("v_ov", "视觉服务", NotificationManager.IMPORTANCE_LOW);
             ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(ch);
             Notification n = new Notification.Builder(this, "v_ov")
-                    .setContentTitle("视觉辅助运行中")
-                    .setContentText("正在捕获屏幕...")
+                    .setContentTitle("边缘识别运行中")
+                    .setContentText("正在扫描轮廓...")
                     .setSmallIcon(android.R.drawable.ic_menu_camera)
                     .build();
             startForeground(1, n);
@@ -51,7 +51,7 @@ public class OverlayService extends Service {
 
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         DisplayMetrics dm = new DisplayMetrics();
-        wm.getDefaultDisplay().getMetrics(dm);
+        wm.getDefaultDisplay().getRealMetrics(dm);
         w = dm.widthPixels; h = dm.heightPixels; dpi = dm.densityDpi;
         ox = w / 2; oy = h - 100;
 
@@ -62,9 +62,14 @@ public class OverlayService extends Service {
             @Override
             protected void onDraw(Canvas c) {
                 super.onDraw(c);
-                for (Point p : enemies) {
-                    c.drawRect(p.x - 8, p.y - 8, p.x + 8, p.y + 8, boxPaint);
-                    c.drawLine(ox, oy, p.x, p.y, linePaint);
+                for (Rect r : enemies) {
+                    int cx = r.centerX();
+                    int cy = r.centerY();
+                    int halfW = Math.max(12, r.width() / 2); // 保底宽度
+                    int halfH = Math.max(24, r.height() / 2); // 保底高度（人形通常比宽高）
+                    
+                    c.drawRect(cx - halfW, cy - halfH, cx + halfW, cy + halfH, boxPaint);
+                    c.drawLine(ox, oy, cx, cy, linePaint);
                 }
             }
         };
@@ -96,9 +101,10 @@ public class OverlayService extends Service {
                     bmp.copyPixelsFromBuffer(buffer);
                     img.close();
 
-                    Bitmap small = Bitmap.createScaledBitmap(bmp, w / 4, h / 4, false);
-                    findRed(small);
-                    for (Point p : enemies) { p.x *= 4; p.y *= 4; }
+                    // 缩放 1/2 保证边缘像素不丢失
+                    Bitmap small = Bitmap.createScaledBitmap(bmp, w / 2, h / 2, false);
+                    findEdges(small);
+                    for (Rect r : enemies) { r.left *= 2; r.top *= 2; r.right *= 2; r.bottom *= 2; }
 
                     new Handler(Looper.getMainLooper()).post(() -> overlayView.invalidate());
                 }
@@ -107,51 +113,92 @@ public class OverlayService extends Service {
         return START_STICKY;
     }
 
-    private void findRed(Bitmap bmp) {
+    private void findEdges(Bitmap bmp) {
         enemies.clear();
         int bw = bmp.getWidth(), bh = bmp.getHeight();
         int[] px = new int[bw * bh];
         bmp.getPixels(px, 0, bw, 0, 0, bw, bh);
+        
+        boolean[] edge = new boolean[px.length];
 
+        // 1. 灰度化 + Sobel 边缘检测 (手写为了性能)
+        for (int y = 1; y < bh - 1; y++) {
+            for (int x = 1; x < bw - 1; x++) {
+                int idx = y * bw + x;
+                int c = px[idx];
+                int gray = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000;
+                
+                // 简单的局部对比度计算（模拟梯度）
+                int cLeft = px[idx - 1];
+                int cRight = px[idx + 1];
+                int cTop = px[idx - bw];
+                int cBottom = px[idx + bw];
+                
+                int gLeft = (Color.red(cLeft) * 299 + Color.green(cLeft) * 587 + Color.blue(cLeft) * 114) / 1000;
+                int gRight = (Color.red(cRight) * 299 + Color.green(cRight) * 587 + Color.blue(cRight) * 114) / 1000;
+                int gTop = (Color.red(cTop) * 299 + Color.green(cTop) * 587 + Color.blue(cTop) * 114) / 1000;
+                int gBottom = (Color.red(cBottom) * 299 + Color.green(cBottom) * 587 + Color.blue(cBottom) * 114) / 1000;
+
+                int dx = Math.abs(gLeft - gRight);
+                int dy = Math.abs(gTop - gBottom);
+                int gradient = dx + dy;
+
+                // 阈值 60，提取锐利边缘
+                if (gradient > 60) {
+                    edge[idx] = true;
+                }
+            }
+        }
+
+        // 2. 形态学膨胀，把断开的边缘连起来
+        boolean[] dilated = new boolean[px.length];
+        for (int y = 1; y < bh - 1; y++) {
+            for (int x = 1; x < bw - 1; x++) {
+                int idx = y * bw + x;
+                if (edge[idx]) {
+                    dilated[idx] = true;
+                    dilated[idx-1] = true; dilated[idx+1] = true;
+                    dilated[idx-bw] = true; dilated[idx+bw] = true;
+                }
+            }
+        }
+
+        // 3. BFS 找连通块
         boolean[] visited = new boolean[px.length];
-        for (int y = (int)(bh*0.15); y < (int)(bh*0.85); y++) {
+        for (int y = (int)(bh*0.1); y < (int)(bh*0.9); y++) {
             for (int x = (int)(bw*0.1); x < (int)(bw*0.9); x++) {
                 int idx = y * bw + x;
-                if (!visited[idx]) {
-                    int c = px[idx];
-                    int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
-                    if (r > 150 && g < 100 && b < 100) {
-                        int minX = x, maxX = x, minY = y, maxY = y, count = 0;
-                        List<Integer> q = new ArrayList<>();
-                        q.add(idx); visited[idx] = true;
-                        for (int head = 0; head < q.size(); head++) {
-                            int cur = q.get(head);
-                            int cx = cur % bw, cy = cur / bw;
-                            if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
-                            if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
-                            count++;
+                if (dilated[idx] && !visited[idx]) {
+                    int minX = x, maxX = x, minY = y, maxY = y, count = 0;
+                    List<Integer> q = new ArrayList<>();
+                    q.add(idx); visited[idx] = true;
+                    
+                    for (int head = 0; head < q.size(); head++) {
+                        int cur = q.get(head);
+                        int cx = cur % bw, cy = cur / bw;
+                        if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+                        if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+                        count++;
 
-                            int[] dx = {-1, 1, 0, 0}, dy = {0, 0, -1, 1};
-                            for (int d = 0; d < 4; d++) {
-                                int nx = cx + dx[d], ny = cy + dy[d];
-                                if (nx >= 0 && nx < bw && ny >= 0 && ny < bh) {
-                                    int nidx = ny * bw + nx;
-                                    if (!visited[nidx]) {
-                                        int nc = px[nidx];
-                                        if (Color.red(nc) > 150 && Color.green(nc) < 100 && Color.blue(nc) < 100) {
-                                            visited[nidx] = true; q.add(nidx);
-                                        }
-                                    }
+                        int[] dxs = {-1, 1, 0, 0}, dys = {0, 0, -1, 1};
+                        for (int d = 0; d < 4; d++) {
+                            int nx = cx + dxs[d], ny = cy + dys[d];
+                            if (nx >= 0 && nx < bw && ny >= 0 && ny < bh) {
+                                int nidx = ny * bw + nx;
+                                if (dilated[nidx] && !visited[nidx]) {
+                                    visited[nidx] = true; q.add(nidx);
                                 }
                             }
                         }
-                        int cw = maxX - minX, ch = maxY - minY;
-                        float ratio = (float)cw / ch;
-                        if (count >= 2 && count <= 5000 && ratio > 0.2 && ratio < 5.0) {
-                            enemies.add(new Point((minX + maxX) / 2, (minY + maxY) / 2));
-                        }
-                    } else {
-                        visited[idx] = true;
+                    }
+                    
+                    // 4. 过滤长宽比 (只保留竖长条的人形)
+                    int cw = maxX - minX, ch = maxY - minY;
+                    float ratio = (float)ch / cw;
+                    
+                    // 过滤掉过小的噪点、过大的背景、以及不规则的横向物体
+                    if (count > 50 && count < 15000 && ch > 20 && ratio > 1.5 && ratio < 5.0) {
+                        enemies.add(new Rect(minX, minY, maxX, maxY));
                     }
                 }
             }
